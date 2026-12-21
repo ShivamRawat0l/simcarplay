@@ -8,9 +8,13 @@ ok()   { print "✓ $*"; }
 warn() { print "! $*"; }
 die()  { print -u2 "✗ $*"; exit 1; }
 
+# 0. Apple silicon (the iOS simulators Xcode 27 runs, and the fix library built for them, are arm64)
+[[ $(uname -m) == arm64 ]] || die "simcarplay needs an Apple silicon Mac (this one is $(uname -m))."
+ok "Apple silicon Mac"
+
 # 1. Xcode
 DEV=$(xcode-select -p 2>/dev/null) || die "Xcode isn't selected. Install Xcode, open it once, then: sudo xcode-select -s /Applications/Xcode.app"
-[[ $DEV == *Xcode*.app/Contents/Developer ]] || die "xcode-select points at $DEV (Command Line Tools). Run: sudo xcode-select -s /Applications/Xcode.app"
+[[ $DEV == *.app/Contents/Developer ]] || die "xcode-select points at $DEV (Command Line Tools). Run: sudo xcode-select -s /Applications/Xcode.app (or wherever your Xcode is)"
 XV=$(xcodebuild -version | awk 'NR==1{print $2}')
 case $XV in
   27.*) ok "Xcode $XV" ;;

@@ -37,8 +37,16 @@ int main(int argc, const char *argv[]) {
     if (argc < 2) fail(@"Start it with: simcarplay on");
     unsigned screenID = argc > 2 ? (unsigned)atoi(argv[2]) : 2;
 
+    // The Xcode to use: $DEVELOPER_DIR, else whatever `xcode-select -p` points to (Xcode may be
+    // installed under any name), else the default location.
     NSString *devDir = NSProcessInfo.processInfo.environment[@"DEVELOPER_DIR"];
-    if (!devDir.length) devDir = @"/Applications/Xcode.app/Contents/Developer";
+    if (!devDir.length) {
+      FILE *p = popen("/usr/bin/xcode-select -p 2>/dev/null", "r");
+      char buf[PATH_MAX] = {0};
+      if (p) { if (!fgets(buf, sizeof buf, p)) buf[0] = 0; pclose(p); }
+      devDir = [@(buf) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+      if (![devDir hasSuffix:@".app/Contents/Developer"]) devDir = @"/Applications/Xcode.app/Contents/Developer";
+    }
     NSString *skPath = [devDir stringByAppendingPathComponent:@"../SharedFrameworks/SimulatorKit.framework/SimulatorKit"];
     if (!dlopen("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator", RTLD_NOW)) fail(@"Cannot load CoreSimulator.");
     void *sk = dlopen(skPath.fileSystemRepresentation, RTLD_NOW);

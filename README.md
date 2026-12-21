@@ -51,8 +51,9 @@ simcarplay off --reboot
 
 ## Requirements
 
-- macOS with **Xcode 27.x** (tested on 27.3) installed in `/Applications`, opened once, and selected
-  (`xcode-select -p` shows `/Applications/Xcode.app/Contents/Developer`).
+- An **Apple silicon** Mac with **Xcode 27.x** (tested on 27.3), opened once, and selected with
+  `xcode-select` (any install location or app name works, e.g. `Xcode-beta.app`; check with
+  `xcode-select -p`).
 - At least one **iOS simulator runtime** (Xcode → Settings → Components) and an **iPhone simulator**.
 
 `./install.sh` checks these, builds the helpers from source with your Xcode, and links `simcarplay`

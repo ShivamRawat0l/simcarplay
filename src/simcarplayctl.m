@@ -8,9 +8,16 @@
 
 #define CORESIM "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator"
 
+// The Xcode to use: $DEVELOPER_DIR, else whatever `xcode-select -p` points to (Xcode may be
+// installed under any name, e.g. Xcode-beta.app), else the default location.
 static NSString *developerDir(void) {
   NSString *d = NSProcessInfo.processInfo.environment[@"DEVELOPER_DIR"];
-  return d.length ? d : @"/Applications/Xcode.app/Contents/Developer";
+  if (d.length) return d;
+  FILE *p = popen("/usr/bin/xcode-select -p 2>/dev/null", "r");
+  char buf[PATH_MAX] = {0};
+  if (p) { if (!fgets(buf, sizeof buf, p)) buf[0] = 0; pclose(p); }
+  NSString *sel = [@(buf) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  return [sel hasSuffix:@".app/Contents/Developer"] ? sel : @"/Applications/Xcode.app/Contents/Developer";
 }
 
 static id findDevice(const char *udid) {
