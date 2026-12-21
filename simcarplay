@@ -73,6 +73,19 @@ tvout_size() {    # "W H" pixel size of the TVOut screen (simulator must be boot
     awk '/Screen Type:/{t=$3} /Pixel Size:/ && t=="TVOut"{gsub(/[{},]/," "); print $3, $4; exit}'
 }
 
+tvout_size_from_profile() {   # "W H" of the TVOut screen from the device's device type (no boot needed)
+  xcrun simctl list -j devices devicetypes | xcrun python3 -c '
+import json, plistlib, sys
+data = json.load(sys.stdin)
+dev = next((d for ds in data["devices"].values() for d in ds if d["udid"] == sys.argv[1]), None)
+dt = next((t for t in data["devicetypes"] if dev and t["identifier"] == dev.get("deviceTypeIdentifier")), None)
+if not dt: sys.exit(1)
+caps = plistlib.load(open(dt["bundlePath"] + "/Contents/Resources/capabilities.plist", "rb"))
+for d in caps.get("capabilities", {}).get("displays", []):
+    if d.get("displayType") == "tvOut": print(d["width"], d["height"]); break
+else: sys.exit(1)' "$1"
+}
+
 close_viewer() { pkill -f "CarPlayViewer $1" 2>/dev/null; true; }
 
 # simcarplay hd: copy an iPhone device type into ~/Library with a high-resolution TVOut screen
@@ -241,10 +254,14 @@ case $cmd in
     info=$(resolve "$dev_arg") || die "no matching iPhone simulator (boot one, or pass its name or UDID)"
     IFS='|' read -r udid state ver name <<< "$info"
     note "$name (iOS $ver) $udid"
-    [[ $state == Booted ]] || { xcrun simctl boot "$udid"; state=Booted; }
-    xcrun simctl bootstatus "$udid" -b >/dev/null
     # CarPlay's layout uses the TVOut screen's own pixel size (720x480 unless created with `simcarplay hd`).
-    read -r car_w car_h <<< "$(tvout_size "$udid")"
+    # Read it from the running simulator, or from its device type when it's shut down, so we never
+    # boot a simulator only to shut it down again (that can interrupt iOS's first-boot setup).
+    if [[ $state == Booted ]]; then
+      read -r car_w car_h <<< "$(tvout_size "$udid")"
+    else
+      read -r car_w car_h <<< "$(tvout_size_from_profile "$udid")"
+    fi
     [[ -n ${car_w:-} ]] || die "this simulator has no TVOut screen"
     write_plist "$(plist_path "$udid")" "$car_w" "$car_h"
     note "CarPlay screen ${car_w}x${car_h}"

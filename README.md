@@ -20,14 +20,28 @@ git clone <this repo's URL> simcarplay
 cd simcarplay && ./install.sh
 ```
 
-Then, with an iPhone simulator booted:
+Then start an iPhone simulator (for example by running your app from Xcode) and run:
 
 ```bash
 simcarplay on
 ```
 
-A window titled **CarPlay — iPhone …** opens with the CarPlay home screen. Run your app from Xcode on
-that simulator; its icon appears on the CarPlay home screen. Click it.
+With no simulator name, `simcarplay on` uses **the iPhone simulator that's already running**, so this
+is usually all you need. It restarts that simulator with a CarPlay screen and opens a window titled
+**CarPlay — iPhone …** with the CarPlay home screen. Your installed apps that support CarPlay appear
+on it; click one to open it.
+
+To also reopen your app after the restart:
+
+```bash
+simcarplay on --launch com.example.yourapp
+```
+
+If more than one iPhone simulator is running, or you want a specific one, name it:
+
+```bash
+simcarplay on "iPhone 18 Pro"
+```
 
 When you're done:
 
@@ -142,6 +156,7 @@ codesign -d --entitlements - path/to/YourApp.app | grep carplay
 | Window doesn't open / SimulatorKit errors | Check `xcode-select -p` points at Xcode 27, then rerun `./install.sh` |
 | Your app isn't on the CarPlay home screen | Check the scene and entitlement above; make sure the app is installed on the simulator named in the window title; run `simcarplay on` again |
 | `simcarplay: command not found` | Run it as `./simcarplay` from this folder, or add `~/.local/bin` to your PATH (see install output) |
+| macOS keeps showing **"PosterBoard quit unexpectedly"** | A StandBy/Lock Screen poster in that simulator's data got half-written, usually because the simulator was shut down during its first-boot setup. Find the entry named in the crash log ("descriptors must have descriptorIdentifiers : …ClockPosterExtension:configuration:&lt;ID&gt;") under `~/Library/Developer/CoreSimulator/Devices/<UDID>/data/Library/Application Support/PRBPosterExtensionDataStore/`, move that `configurations/<ID>` folder out, and PosterBoard recovers. Or erase the simulator (Device Hub, or `xcrun simctl erase <UDID>` while it's shut down) to reset it completely. |
 
 ## Uninstall
 
