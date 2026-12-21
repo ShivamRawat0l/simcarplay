@@ -1,0 +1,150 @@
+#!/bin/zsh
+# simcarplay — CarPlay for iOS simulators with Xcode 27 (where Device Hub greys it out).
+#
+#   simcarplay on   [device] [--launch <bundle id>]   restart the simulator with CarPlay and open the CarPlay window
+#   simcarplay view [device]   reopen the CarPlay window
+#   simcarplay off  [device]   stop CarPlay and undo the setup (add --reboot to restart the simulator)
+#   simcarplay status [device]
+#
+# [device] is a simulator name ("iPhone 18 Pro") or UDID. Default: the booted iPhone simulator.
+set -uo pipefail
+ROOT=${0:A:h}
+BUILD=$ROOT/build
+CTL=$BUILD/simcarplayctl
+VIEWER="$BUILD/CarPlay Viewer.app"
+FIX=$BUILD/cpfix.dylib
+# The TVOut screen is 720x480; CarPlay's layout uses these numbers as the car screen size.
+CAR_WIDTH=720 CAR_HEIGHT=480
+
+die()  { print -u2 "simcarplay: $*"; exit 1; }
+note() { print "• $*"; }
+
+[[ -x $CTL && -d $VIEWER && -f $FIX ]] || { note "Building helpers (first run)…"; "$ROOT/build.sh" || die "build failed"; }
+
+# Prints "UDID|state|runtime-version|name" for the requested device.
+resolve() {
+  xcrun simctl list devices -j | xcrun python3 -c '
+import json, sys
+want = sys.argv[1]
+devs = []
+for rt, ds in json.load(sys.stdin)["devices"].items():
+    ver = rt.split("SimRuntime.")[-1].replace("iOS-", "").replace("-", ".")
+    if not rt.split("SimRuntime.")[-1].startswith("iOS"): continue
+    for d in ds:
+        if d.get("isAvailable"): devs.append((d["udid"], d["state"], ver, d["name"]))
+if want:
+    m = [d for d in devs if want in (d[0], d[3])]
+    m.sort(key=lambda d: d[1] != "Booted")
+else:
+    m = [d for d in devs if d[1] == "Booted" and "iPhone" in d[3]]
+if not m: sys.exit(1)
+print("|".join(m[0]))' "${1:-}"
+}
+
+plist_path() { print "$HOME/Library/Developer/CoreSimulator/Devices/$1/data/Library/Application Support/Simulator/extended_display.plist"; }
+
+write_plist() {   # $1 = path; returns 0 if the file changed
+  local tmp=$(mktemp)
+  cat > "$tmp" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>stark</key><true/>
+  <key>hasTouchScreen</key><true/>
+  <key>hasTouchScreenLofi</key><false/>
+  <key>hasWheel</key><false/>
+  <key>width</key><integer>$CAR_WIDTH</integer>
+  <key>height</key><integer>$CAR_HEIGHT</integer>
+</dict></plist>
+EOF
+  if [[ -f $1 ]] && cmp -s "$tmp" "$1"; then rm -f "$tmp"; return 1; fi
+  mkdir -p "${1:h}"; mv "$tmp" "$1"; return 0
+}
+
+tvout_screen() {  # ID of the simulator's TVOut screen (the one iOS turns into the car display)
+  xcrun simctl io "$1" enumerate 2>/dev/null | awk '/Screen ID:/{id=$3} /Screen Type: TVOut/{print id; exit}'
+}
+
+close_viewer() { pkill -f "CarPlayViewer $1" 2>/dev/null; true; }
+
+open_viewer() {
+  close_viewer "$1"
+  open -n "$VIEWER" --args "$1" "$2"
+}
+
+cmd=${1:-}; shift 2>/dev/null
+reboot=0; dev_arg=""; launch=""
+while (( $# )); do
+  case $1 in
+    --reboot) reboot=1 ;;
+    --launch) shift; launch=${1:-} ;;
+    *) dev_arg=$1 ;;
+  esac
+  shift
+done
+
+case $cmd in
+  on)
+    info=$(resolve "$dev_arg") || die "no matching iPhone simulator (boot one, or pass its name or UDID)"
+    IFS='|' read -r udid state ver name <<< "$info"
+    note "$name (iOS $ver) $udid"
+    write_plist "$(plist_path "$udid")"
+    # CarPlay only attaches to the car display reliably when it starts before that screen is
+    # switched on, so always start from a fresh boot (this closes apps running in the simulator).
+    close_viewer "$udid"
+    note "Restarting the simulator with the car display…"
+    [[ $state == Booted ]] && xcrun simctl shutdown "$udid"
+    xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" -b >/dev/null
+
+    # Load the iOS 27 crash fix into the simulator's CarPlay app (harmless on other versions),
+    # then restart CarPlay so it picks the fix up while the car screen is still off.
+    xcrun simctl spawn "$udid" launchctl setenv DYLD_INSERT_LIBRARIES "$FIX"
+    xcrun simctl spawn "$udid" launchctl kill SIGKILL system/com.apple.CarPlayApp >/dev/null 2>&1
+    sleep 4
+
+    screen=$(tvout_screen "$udid"); [[ -n $screen ]] || die "this simulator has no TVOut screen"
+    xcrun simctl io "$udid" screenConfig --display="$screen" power on >/dev/null || die "could not switch on screen $screen"
+    open_viewer "$udid" "$screen"
+    sleep 2
+    "$CTL" session "$udid" on 2>/dev/null || { "$CTL" session "$udid" off >/dev/null 2>&1; "$CTL" session "$udid" on || die "could not start the CarPlay session"; }
+    sleep 2
+    "$CTL" touch "$udid" || note "warning: touch input device not registered"
+    if [[ -n $launch ]]; then
+      xcrun simctl launch "$udid" "$launch" >/dev/null && note "Launched $launch" || note "warning: could not launch $launch"
+    fi
+    note "CarPlay is running. Close the window or run 'simcarplay off' to stop."
+    ;;
+
+  view)
+    info=$(resolve "$dev_arg") || die "no matching iPhone simulator"
+    IFS='|' read -r udid state ver name <<< "$info"
+    screen=$(tvout_screen "$udid"); open_viewer "$udid" "$screen"
+    ;;
+
+  off)
+    info=$(resolve "$dev_arg") || die "no matching iPhone simulator"
+    IFS='|' read -r udid state ver name <<< "$info"
+    close_viewer "$udid"
+    if [[ $state == Booted ]]; then
+      "$CTL" session "$udid" off >/dev/null 2>&1
+      screen=$(tvout_screen "$udid"); [[ -n $screen ]] && xcrun simctl io "$udid" screenConfig --display="$screen" power off >/dev/null 2>&1
+      xcrun simctl spawn "$udid" launchctl unsetenv DYLD_INSERT_LIBRARIES
+    fi
+    rm -f "$(plist_path "$udid")"
+    if (( reboot )) && [[ $state == Booted ]]; then
+      xcrun simctl shutdown "$udid"; xcrun simctl boot "$udid"; note "CarPlay removed and simulator restarted."
+    else
+      note "CarPlay stopped. The car display goes away fully at the simulator's next restart (or use --reboot)."
+    fi
+    ;;
+
+  status)
+    info=$(resolve "$dev_arg") || die "no matching iPhone simulator"
+    IFS='|' read -r udid state ver name <<< "$info"
+    print "$name (iOS $ver) $udid — $state"
+    [[ -f $(plist_path "$udid") ]] && print "car display: configured" || print "car display: not configured"
+    pgrep -f "CarPlayViewer $udid" >/dev/null && print "window: open" || print "window: closed"
+    ;;
+
+  *) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; [[ -z $cmd ]] || exit 2 ;;
+esac

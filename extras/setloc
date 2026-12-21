@@ -1,0 +1,108 @@
+#!/bin/zsh
+# setloc — set / clear the simulated GPS location of a connected iPhone
+# without opening Device Hub. Wraps: xcrun devicectl device simulate location
+#
+#   setloc 28.6139 77.2090          set a fixed coordinate
+#   setloc delhi                    set a saved place (see PLACES below / ~/.setloc_places)
+#   setloc save home 28.61 77.20    save a place under a name
+#   setloc places                   list saved places
+#   setloc route "28.61,77.20 28.63,77.22" [speed m/s]   move along waypoints
+#   setloc clear                    stop simulating, back to real GPS
+#   setloc devices                  list devices
+#
+# Device: the first connected physical device is used automatically.
+# Override with:  SETLOC_DEVICE="<name or UDID>" setloc ...
+
+set -e
+PLACES_FILE="$HOME/.setloc_places"
+
+# Built-in places: name lat lon
+PLACES="delhi 28.6139 77.2090
+mumbai 19.0760 72.8777
+bangalore 12.9716 77.5946
+london 51.5074 -0.1278
+newyork 40.7128 -74.0060
+sanfrancisco 37.7749 -122.4194
+tokyo 35.6762 139.6503"
+
+usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+find_device() {
+  if [[ -n "$SETLOC_DEVICE" ]]; then echo "$SETLOC_DEVICE"; return; fi
+  xcrun devicectl list devices --json-output - 2>/dev/null | python3 -c '
+import json, sys
+devs = json.load(sys.stdin)["result"]["devices"]
+def ok(d):
+    hw = d.get("hardwareProperties") or d.get("properties", {}).get("hardware", {})
+    cp = d.get("connectionProperties", {})
+    st = cp.get("tunnelState") or d.get("properties", {}).get("connection", {}).get("state")
+    return hw.get("reality") == "physical" and st not in ("unavailable", None)
+found = [d["identifier"] for d in devs if ok(d)]
+if not found:
+    sys.exit(1)
+print(found[0])
+' || { echo "setloc: no connected physical device found (plug in + unlock the iPhone, or set SETLOC_DEVICE)" >&2; exit 1; }
+}
+
+lookup_place() {
+  { [[ -f "$PLACES_FILE" ]] && cat "$PLACES_FILE"; echo "$PLACES"; } |
+    awk -v n="${1:l}" 'tolower($1)==n {print $2, $3; exit}'
+}
+
+loc() { xcrun devicectl device simulate location "$@"; }
+
+# Older Xcode: devicectl has no "simulate location". Fall back to pymobiledevice3
+# (pip install pymobiledevice3; for iOS 17+ keep `sudo pymobiledevice3 remote tunneld`
+# running in another tab). NOTE: this fallback path is untested.
+if ! xcrun devicectl help device simulate location >/dev/null 2>&1; then
+  command -v pymobiledevice3 >/dev/null || {
+    echo "setloc: this Xcode's devicectl can't simulate location; install the fallback: pip install pymobiledevice3" >&2; exit 1; }
+  find_device() { echo "${SETLOC_DEVICE:-}"; }   # empty = let pymobiledevice3 pick
+  loc() {
+    local sub=$1; shift
+    local dev="" lat="" lon=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --device) dev=$2; shift 2 ;;
+        --latitude=*) lat=${1#*=}; shift ;;
+        --longitude=*) lon=${1#*=}; shift ;;
+        *) shift ;;
+      esac
+    done
+    case "$sub" in
+      coordinate) pymobiledevice3 developer dvt simulate-location set --tunnel "$dev" -- "$lat" "$lon" ;;
+      clear)      pymobiledevice3 developer dvt simulate-location clear --tunnel "$dev" ;;
+      *) echo "setloc: '$sub' is not supported in the pymobiledevice3 fallback" >&2; exit 1 ;;
+    esac
+  }
+fi
+
+case "$1" in
+  ""|-h|--help|help) usage ;;
+  devices) xcrun devicectl list devices ;;
+  places)
+    { [[ -f "$PLACES_FILE" ]] && cat "$PLACES_FILE"; echo "$PLACES"; } | column -t ;;
+  save)
+    [[ $# -eq 4 ]] || usage 1
+    echo "$2 $3 $4" >> "$PLACES_FILE"; echo "saved $2 → $3, $4" ;;
+  clear)
+    loc clear --device "$(find_device)" ;;
+  route)
+    [[ -n "$2" ]] || usage 1
+    loc route --device "$(find_device)" --mode interval --interval 1 \
+        --speed "${3:-5}" --waypoints "$2" ;;
+  *)
+    if [[ $# -eq 2 ]]; then
+      lat=$1 lon=$2
+    elif [[ $# -eq 1 ]]; then
+      coords=($(lookup_place "$1"))
+      [[ ${#coords} -eq 2 ]] || { echo "setloc: unknown place '$1' (try: setloc places)" >&2; exit 1; }
+      lat=$coords[1] lon=$coords[2]
+    else
+      usage 1
+    fi
+    dev=$(find_device)
+    # "--latitude=-12.3" form so negative numbers aren't parsed as flags
+    loc coordinate --device "$dev" --latitude="$lat" --longitude="$lon"
+    echo "location set to $lat, $lon  (undo with: setloc clear)" ;;
+esac
