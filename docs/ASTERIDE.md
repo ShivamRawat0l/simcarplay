@@ -45,23 +45,32 @@ cd ~/Developer/asteride-v3-carplay/ios && LANG=en_US.UTF-8 pod install
 cd ~/Developer/asteride-v3-carplay && yarn start
 ```
 
-## 5. Build and run on an iOS 27 simulator
-
-Open `ios/asteride.xcworkspace` in Xcode, choose the **asteride-dev** scheme and an iPhone simulator
-running iOS 27, and press Run. Or from Terminal:
+## 5. Create a high-resolution CarPlay simulator (once)
 
 ```bash
-cd ~/Developer/asteride-v3-carplay/ios && xcodebuild -workspace asteride.xcworkspace -scheme asteride-dev -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 18 Pro' -derivedDataPath build build
+simcarplay hd --runtime 27.2
+```
+
+This creates **iPhone 18 Pro (CarPlay HD)**, whose CarPlay screen is 1920×1080 @2x instead of the
+blurry 720×480. Use it as the simulator below.
+
+## 6. Build and run on that simulator
+
+Open `ios/asteride.xcworkspace` in Xcode, choose the **asteride-dev** scheme and the
+**iPhone 18 Pro (CarPlay HD)** simulator, and press Run. Or from Terminal:
+
+```bash
+cd ~/Developer/asteride-v3-carplay/ios && xcodebuild -workspace asteride.xcworkspace -scheme asteride-dev -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 18 Pro (CarPlay HD)' -derivedDataPath build build
 ```
 
 ```bash
-xcrun simctl install booted ~/Developer/asteride-v3-carplay/ios/build/Build/Products/Debug-iphonesimulator/asteride.app
+xcrun simctl install "iPhone 18 Pro (CarPlay HD)" ~/Developer/asteride-v3-carplay/ios/build/Build/Products/Debug-iphonesimulator/asteride.app
 ```
 
-## 6. Turn on CarPlay
+## 7. Turn on CarPlay
 
 ```bash
-simcarplay on --launch com.asteride.ios
+simcarplay on "iPhone 18 Pro (CarPlay HD)" --launch com.asteride.ios
 ```
 
 Click **Asteride** on the CarPlay home screen. With no ride running it shows *"You are not part of

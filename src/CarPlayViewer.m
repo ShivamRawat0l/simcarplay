@@ -53,7 +53,15 @@ int main(int argc, const char *argv[]) {
     gScreen = [[NSClassFromString(@"SimulatorKit.SimDeviceScreen") alloc] initWithDevice:dev screenID:screenID];
     if (!gScreen) fail([NSString stringWithFormat:@"The simulator has no screen %u.", screenID]);
 
-    NSRect frame = NSMakeRect(0, 0, 720, 480);
+    // Size the window to the screen's size in points (pixels / UI scale), so a 2x car screen maps
+    // one-to-one onto a Retina Mac's pixels and stays sharp.
+    id simScreen = ((id (*)(id, SEL))objc_msgSend)(gScreen, sel_getUid("screen"));
+    id props = ((id (*)(id, SEL))objc_msgSend)(simScreen, sel_getUid("screenProperties"));
+    CGSize pixels = props ? ((CGSize (*)(id, SEL))objc_msgSend)(props, sel_getUid("pixelSize")) : CGSizeMake(720, 480);
+    id mode = props ? ((id (*)(id, SEL))objc_msgSend)(props, sel_getUid("currentMode")) : nil;
+    double scale = mode ? ((double (*)(id, SEL))objc_msgSend)(mode, sel_getUid("preferredUIScale")) : 1;
+    if (scale < 1) scale = 1;
+    NSRect frame = NSMakeRect(0, 0, pixels.width / scale, pixels.height / scale);
     gView = [[NSClassFromString(@"SimulatorKit.SimDisplayView") alloc] initWithFrame:frame];
     [gView setDevice:dev];
 

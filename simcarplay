@@ -5,6 +5,8 @@
 #   simcarplay view [device]   reopen the CarPlay window
 #   simcarplay off  [device]   stop CarPlay and undo the setup (add --reboot to restart the simulator)
 #   simcarplay status [device]
+#   simcarplay hd [--base "iPhone 18 Pro"] [--size 1920x1080|1280x720] [--runtime 27.2] [--remove]
+#                              create a simulator with a sharp, high-resolution CarPlay screen
 #
 # [device] is a simulator name ("iPhone 18 Pro") or UDID. Default: the booted iPhone simulator.
 set -uo pipefail
@@ -13,8 +15,7 @@ BUILD=$ROOT/build
 CTL=$BUILD/simcarplayctl
 VIEWER="$BUILD/CarPlay Viewer.app"
 FIX=$BUILD/cpfix.dylib
-# The TVOut screen is 720x480; CarPlay's layout uses these numbers as the car screen size.
-CAR_WIDTH=720 CAR_HEIGHT=480
+USER_TYPES="$HOME/Library/Developer/CoreSimulator/Profiles/DeviceTypes"
 
 die()  { print -u2 "simcarplay: $*"; exit 1; }
 note() { print "• $*"; }
@@ -43,7 +44,7 @@ print("|".join(m[0]))' "${1:-}"
 
 plist_path() { print "$HOME/Library/Developer/CoreSimulator/Devices/$1/data/Library/Application Support/Simulator/extended_display.plist"; }
 
-write_plist() {   # $1 = path; returns 0 if the file changed
+write_plist() {   # $1 = path, $2 x $3 = car screen size in pixels; returns 0 if the file changed
   local tmp=$(mktemp)
   cat > "$tmp" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -53,8 +54,8 @@ write_plist() {   # $1 = path; returns 0 if the file changed
   <key>hasTouchScreen</key><true/>
   <key>hasTouchScreenLofi</key><false/>
   <key>hasWheel</key><false/>
-  <key>width</key><integer>$CAR_WIDTH</integer>
-  <key>height</key><integer>$CAR_HEIGHT</integer>
+  <key>width</key><integer>$2</integer>
+  <key>height</key><integer>$3</integer>
 </dict></plist>
 EOF
   if [[ -f $1 ]] && cmp -s "$tmp" "$1"; then rm -f "$tmp"; return 1; fi
@@ -65,7 +66,88 @@ tvout_screen() {  # ID of the simulator's TVOut screen (the one iOS turns into t
   xcrun simctl io "$1" enumerate 2>/dev/null | awk '/Screen ID:/{id=$3} /Screen Type: TVOut/{print id; exit}'
 }
 
+tvout_size() {    # "W H" pixel size of the TVOut screen (simulator must be booted)
+  xcrun simctl io "$1" enumerate 2>/dev/null |
+    awk '/Screen Type:/{t=$3} /Pixel Size:/ && t=="TVOut"{gsub(/[{},]/," "); print $3, $4; exit}'
+}
+
 close_viewer() { pkill -f "CarPlayViewer $1" 2>/dev/null; true; }
+
+# simcarplay hd: copy an iPhone device type into ~/Library with a high-resolution TVOut screen
+# (CarPlay only renders on that screen at the size it had when the simulator booted, and Xcode's
+# device types boot it at 720x480), then create a simulator from the copy.
+make_hd() {
+  local base=${hd_base:-"iPhone 18 Pro"} size=${hd_size:-1920x1080} rt_want=${hd_runtime:-}
+  [[ $size == (1920x1080|1280x720) ]] || die "--size must be 1920x1080 or 1280x720"
+  local w=${size%x*} h=${size#*x}
+  local info
+  info=$(xcrun simctl list devicetypes -j | xcrun python3 -c '
+import json, sys
+for d in json.load(sys.stdin)["devicetypes"]:
+    if d["name"] == sys.argv[1]: print(d["identifier"] + "|" + d["bundlePath"]); break
+else: sys.exit(1)' "$base") || die "no device type named \"$base\" (see: xcrun simctl list devicetypes)"
+  local base_id=${info%%|*} base_path=${info#*|}
+  local hd_name="$base (CarPlay HD)" hd_id="$base_id-CarPlay-HD"
+  local dest="$USER_TYPES/$hd_name.simdevicetype"
+
+  if (( hd_remove )); then
+    local u
+    for u in $(xcrun simctl list devices -j | xcrun python3 -c '
+import json, sys
+for ds in json.load(sys.stdin)["devices"].values():
+    for d in ds:
+        if d.get("deviceTypeIdentifier") == sys.argv[1]: print(d["udid"])' "$hd_id"); do
+      close_viewer "$u"; xcrun simctl shutdown "$u" >/dev/null 2>&1; xcrun simctl delete "$u" && note "Deleted simulator $u"
+    done
+    [[ -d $dest ]] && rm -r "$dest" && note "Removed device type \"$hd_name\""
+    return
+  fi
+
+  if [[ ! -d $dest ]]; then
+    mkdir -p "$USER_TYPES"
+    cp -R "$base_path" "$dest" || die "could not copy $base_path"
+    plutil -replace CFBundleIdentifier -string "$hd_id" "$dest/Contents/Info.plist"
+    plutil -replace CFBundleName -string "$hd_name" "$dest/Contents/Info.plist"
+    plutil -remove createByDefaultForRuntimeVersions "$dest/Contents/Resources/profile.plist" 2>/dev/null
+  fi
+  local caps="$dest/Contents/Resources/capabilities.plist" i=0 found=""
+  while plutil -extract "capabilities.displays.$i.displayType" raw -o - "$caps" >/dev/null 2>&1; do
+    [[ $(plutil -extract "capabilities.displays.$i.displayType" raw -o - "$caps") == tvOut ]] && { found=$i; break; }
+    (( i++ ))
+  done
+  [[ -n $found ]] || die "\"$base\" has no TVOut screen to use for CarPlay"
+  plutil -replace "capabilities.displays.$found.width" -integer "$w" "$caps"
+  plutil -replace "capabilities.displays.$found.height" -integer "$h" "$caps"
+  plutil -replace "capabilities.displays.$found.scale" -integer 2 "$caps"
+  codesign -f -s - "$dest" >/dev/null 2>&1
+  for i in {1..20}; do xcrun simctl list devicetypes | grep -qF "($hd_id)" && break; sleep 0.5; done
+  xcrun simctl list devicetypes | grep -qF "($hd_id)" || die "CoreSimulator didn't load $dest"
+  note "Device type \"$hd_name\" (CarPlay screen ${w}x${h} @2x)"
+
+  local rt
+  rt=$(xcrun simctl list runtimes -j | xcrun python3 -c '
+import json, sys
+want = sys.argv[1]
+rts = [r for r in json.load(sys.stdin)["runtimes"] if r.get("platform") == "iOS" and r.get("isAvailable")
+       and r["identifier"].count("-") == 1 + r["version"].count(".")]   # skip device-specific builds
+if want: rts = [r for r in rts if r["version"] == want]
+if not rts: sys.exit(1)
+rts.sort(key=lambda r: [int(x) for x in r["version"].split(".")])
+print(rts[-1]["identifier"] + "|" + rts[-1]["version"])' "$rt_want") || die "no iOS ${rt_want:-} simulator runtime installed"
+  local rt_id=${rt%%|*} rt_ver=${rt#*|}
+  local existing
+  existing=$(xcrun simctl list devices -j | xcrun python3 -c '
+import json, sys
+for d in json.load(sys.stdin)["devices"].get(sys.argv[2], []):
+    if d.get("deviceTypeIdentifier") == sys.argv[1]: print(d["udid"]); break' "$hd_id" "$rt_id")
+  if [[ -n $existing ]]; then
+    note "Simulator already exists: \"$hd_name\" on iOS $rt_ver ($existing)"
+  else
+    existing=$(xcrun simctl create "$hd_name" "$hd_id" "$rt_id") || die "could not create the simulator"
+    note "Created simulator \"$hd_name\" on iOS $rt_ver ($existing)"
+  fi
+  note "Next: install your app on it (pick it as Xcode's run destination), then: simcarplay on \"$hd_name\""
+}
 
 open_viewer() {
   close_viewer "$1"
@@ -73,11 +155,15 @@ open_viewer() {
 }
 
 cmd=${1:-}; shift 2>/dev/null
-reboot=0; dev_arg=""; launch=""
+reboot=0; dev_arg=""; launch=""; hd_base=""; hd_size=""; hd_runtime=""; hd_remove=0
 while (( $# )); do
   case $1 in
     --reboot) reboot=1 ;;
     --launch) shift; launch=${1:-} ;;
+    --base) shift; hd_base=${1:-} ;;
+    --size) shift; hd_size=${1:-} ;;
+    --runtime) shift; hd_runtime=${1:-} ;;
+    --remove) hd_remove=1 ;;
     *) dev_arg=$1 ;;
   esac
   shift
@@ -88,7 +174,13 @@ case $cmd in
     info=$(resolve "$dev_arg") || die "no matching iPhone simulator (boot one, or pass its name or UDID)"
     IFS='|' read -r udid state ver name <<< "$info"
     note "$name (iOS $ver) $udid"
-    write_plist "$(plist_path "$udid")"
+    [[ $state == Booted ]] || { xcrun simctl boot "$udid"; state=Booted; }
+    xcrun simctl bootstatus "$udid" -b >/dev/null
+    # CarPlay's layout uses the TVOut screen's own pixel size (720x480 unless created with `simcarplay hd`).
+    read -r car_w car_h <<< "$(tvout_size "$udid")"
+    [[ -n ${car_w:-} ]] || die "this simulator has no TVOut screen"
+    write_plist "$(plist_path "$udid")" "$car_w" "$car_h"
+    note "CarPlay screen ${car_w}x${car_h}"
     # CarPlay only attaches to the car display reliably when it starts before that screen is
     # switched on, so always start from a fresh boot (this closes apps running in the simulator).
     close_viewer "$udid"
@@ -146,5 +238,7 @@ case $cmd in
     pgrep -f "CarPlayViewer $udid" >/dev/null && print "window: open" || print "window: closed"
     ;;
 
-  *) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; [[ -z $cmd ]] || exit 2 ;;
+  hd) make_hd ;;
+
+  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; [[ -z $cmd ]] || exit 2 ;;
 esac

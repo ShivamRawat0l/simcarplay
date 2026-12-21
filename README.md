@@ -52,9 +52,38 @@ into `/usr/local/bin` (or `~/.local/bin`). Rerun it after every Xcode update.
 | `simcarplay view [device]` | Reopens the CarPlay window if you closed it. |
 | `simcarplay off [device] [--reboot]` | Stops CarPlay and removes everything simcarplay set up. `--reboot` also restarts the simulator so it's fully back to normal. |
 | `simcarplay status [device]` | Shows whether CarPlay is set up and the window is open. |
+| `simcarplay hd [--base <model>] [--size 1920x1080\|1280x720] [--runtime <version>] [--remove]` | Creates (or removes) a simulator with a sharp high-resolution CarPlay screen. See below. |
 
 `[device]` is a simulator name (`"iPhone 18 Pro"`) or UDID. Without it, the booted iPhone simulator is
 used.
+
+## Sharp, high-resolution CarPlay (recommended)
+
+Xcode's simulators boot their CarPlay (TVOut) screen at 720×480 at 1x, which looks soft on a Retina
+Mac, and CarPlay only renders at the size the screen had **when the simulator booted**, so it can't
+be resized later. `simcarplay hd` creates a simulator whose CarPlay screen boots at 1920×1080 @2x
+(a 960×540-point car display, drawn pixel-for-pixel on Retina):
+
+```bash
+simcarplay hd
+```
+
+This copies an iPhone device type (default `iPhone 18 Pro`) into
+`~/Library/Developer/CoreSimulator/Profiles/DeviceTypes/` as **"iPhone 18 Pro (CarPlay HD)"** with
+the higher-resolution CarPlay screen, and creates a simulator from it on your newest iOS runtime.
+Xcode's own files aren't touched. Then install your app on that simulator (pick it as the run
+destination in Xcode) and:
+
+```bash
+simcarplay on "iPhone 18 Pro (CarPlay HD)"
+```
+
+Options: `--size 1280x720` (a 640×360-point screen), `--base "iPhone 17"` (another model),
+`--runtime 27.2` (a specific iOS version). `simcarplay hd --remove` deletes the simulator and the
+device type again.
+
+A new simulator starts empty: install your app on it before `simcarplay on`, or the CarPlay home
+screen won't list it.
 
 ## Typical workflow
 
@@ -91,7 +120,9 @@ codesign -d --entitlements - path/to/YourApp.app | grep carplay
 
 ## Limitations
 
-- The car screen is **720×480**, touch only (no knob, no instrument cluster screen).
+- The car screen is 720×480 at 1x on regular simulators, or 1920×1080/1280×720 at 2x on `simcarplay hd`
+  simulators. Touch only (no knob, no instrument cluster screen).
+- Tested on iOS 26.5 and 27.2 runtimes; other versions should work but are untested.
 - Clicks right at the window's left edge can be treated as edge swipes.
 - It relies on **private Xcode frameworks** (CoreSimulator, SimulatorKit). A future Xcode can break
   it: rerun `./install.sh` first; if it still fails, the code in `src/` needs updating.
