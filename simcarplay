@@ -7,6 +7,8 @@
 #   simcarplay status [device]
 #   simcarplay hd [--base "iPhone 18 Pro"] [--size 1920x1080|1280x720] [--runtime 27.2] [--remove]
 #                              create a simulator with a sharp, high-resolution CarPlay screen
+#   simcarplay uninstall [--yes] [--dry-run]
+#                              remove everything simcarplay set up (asks first)
 #
 # [device] is a simulator name ("iPhone 18 Pro") or UDID. Default: the booted iPhone simulator.
 set -uo pipefail
@@ -20,7 +22,7 @@ USER_TYPES="$HOME/Library/Developer/CoreSimulator/Profiles/DeviceTypes"
 die()  { print -u2 "simcarplay: $*"; exit 1; }
 note() { print "• $*"; }
 
-[[ -x $CTL && -d $VIEWER && -f $FIX ]] || { note "Building helpers (first run)…"; "$ROOT/build.sh" || die "build failed"; }
+[[ ${1:-} == uninstall || ( -x $CTL && -d $VIEWER && -f $FIX ) ]] || { note "Building helpers (first run)…"; "$ROOT/build.sh" || die "build failed"; }
 
 # Prints "UDID|state|runtime-version|name" for the requested device.
 resolve() {
@@ -154,8 +156,71 @@ open_viewer() {
   open -n "$VIEWER" --args "$1" "$2"
 }
 
+# simcarplay uninstall: undo everything simcarplay set up. Never touches Xcode's own files or the
+# simcarplay folder itself (delete that yourself afterwards if you want).
+uninstall() {
+  local -a plists hd_types hd_sims links
+  local p u t l
+
+  # 1. Car-display files on any simulator
+  for p in "$HOME"/Library/Developer/CoreSimulator/Devices/*/data/Library/Application\ Support/Simulator/extended_display.plist(N); do
+    plists+=("$p")
+  done
+  # 2. CarPlay HD device types made by `simcarplay hd`, and simulators that use them
+  for t in "$USER_TYPES"/*\ \(CarPlay\ HD\).simdevicetype(N); do hd_types+=("$t"); done
+  if (( ${#hd_types} )); then
+    hd_sims=(${(f)"$(xcrun simctl list devices -j | xcrun python3 -c '
+import json, sys
+for ds in json.load(sys.stdin)["devices"].values():
+    for d in ds:
+        if d.get("deviceTypeIdentifier", "").endswith("-CarPlay-HD"): print(d["udid"] + " " + d["name"])')"})
+  fi
+  # 3. Command links pointing at this simcarplay
+  for l in /usr/local/bin/simcarplay "$HOME/.local/bin/simcarplay"; do
+    [[ -L $l && ${l:A} == $ROOT/simcarplay ]] && links+=("$l")
+  done
+  local booted=(${(f)"$(xcrun simctl list devices booted -j | xcrun python3 -c '
+import json, sys
+for ds in json.load(sys.stdin)["devices"].values():
+    for d in ds: print(d["udid"])')"})
+
+  print "simcarplay uninstall will:"
+  print "  • stop CarPlay and close CarPlay windows on booted simulators (${#booted} booted)"
+  print "  • remove the injected fix (DYLD_INSERT_LIBRARIES) from booted simulators"
+  for p in $plists; do print "  • delete car-display file: ${p/#$HOME/~}"; done
+  for u in $hd_sims; do print "  • DELETE simulator \"${u#* }\" (${u%% *}) and its apps and data"; done
+  for t in $hd_types; do print "  • delete device type: ${t/#$HOME/~}"; done
+  for l in $links; do print "  • remove command link: $l"; done
+  [[ -d $BUILD ]] && print "  • delete build output: ${BUILD/#$HOME/~}"
+  print "It won't delete this folder (${ROOT/#$HOME/~}) or change anything in Xcode."
+  (( dry_run )) && { print "(dry run: nothing changed)"; return; }
+  if (( ! assume_yes )); then
+    read -q "?Continue? [y/N] " || { print; print "Cancelled."; return 1; }
+    print
+  fi
+
+  pkill -f CarPlayViewer 2>/dev/null
+  for u in $booted; do
+    "$CTL" session "$u" off >/dev/null 2>&1
+    local s=$(tvout_screen "$u"); [[ -n $s ]] && xcrun simctl io "$u" screenConfig --display="$s" power off >/dev/null 2>&1
+    [[ $(xcrun simctl spawn "$u" launchctl getenv DYLD_INSERT_LIBRARIES 2>/dev/null) == *cpfix.dylib* ]] &&
+      xcrun simctl spawn "$u" launchctl unsetenv DYLD_INSERT_LIBRARIES
+  done
+  note "Stopped CarPlay on booted simulators"
+  for p in $plists; do rm -f "$p"; done
+  (( ${#plists} )) && note "Removed ${#plists} car-display file(s)"
+  for u in $hd_sims; do
+    xcrun simctl shutdown "${u%% *}" >/dev/null 2>&1; xcrun simctl delete "${u%% *}" && note "Deleted simulator \"${u#* }\""
+  done
+  for t in $hd_types; do rm -r "$t" && note "Removed device type ${t:t:r}"; done
+  for l in $links; do rm -f "$l" && note "Removed $l"; done
+  [[ -d $BUILD ]] && rm -r "$BUILD" && note "Removed build output"
+  note "Done. Simulators that had CarPlay on drop the car display at their next restart."
+  note "To remove simcarplay completely, delete ${ROOT/#$HOME/~}"
+}
+
 cmd=${1:-}; shift 2>/dev/null
-reboot=0; dev_arg=""; launch=""; hd_base=""; hd_size=""; hd_runtime=""; hd_remove=0
+reboot=0; dev_arg=""; launch=""; hd_base=""; hd_size=""; hd_runtime=""; hd_remove=0; assume_yes=0; dry_run=0
 while (( $# )); do
   case $1 in
     --reboot) reboot=1 ;;
@@ -164,6 +229,8 @@ while (( $# )); do
     --size) shift; hd_size=${1:-} ;;
     --runtime) shift; hd_runtime=${1:-} ;;
     --remove) hd_remove=1 ;;
+    --yes|-y) assume_yes=1 ;;
+    --dry-run) dry_run=1 ;;
     *) dev_arg=$1 ;;
   esac
   shift
@@ -240,5 +307,7 @@ case $cmd in
 
   hd) make_hd ;;
 
-  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; [[ -z $cmd ]] || exit 2 ;;
+  uninstall) uninstall ;;
+
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; [[ -z $cmd ]] || exit 2 ;;
 esac

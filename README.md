@@ -53,6 +53,7 @@ into `/usr/local/bin` (or `~/.local/bin`). Rerun it after every Xcode update.
 | `simcarplay off [device] [--reboot]` | Stops CarPlay and removes everything simcarplay set up. `--reboot` also restarts the simulator so it's fully back to normal. |
 | `simcarplay status [device]` | Shows whether CarPlay is set up and the window is open. |
 | `simcarplay hd [--base <model>] [--size 1920x1080\|1280x720] [--runtime <version>] [--remove]` | Creates (or removes) a simulator with a sharp high-resolution CarPlay screen. See below. |
+| `simcarplay uninstall [--dry-run] [--yes]` | Removes everything simcarplay set up. See [Uninstall](#uninstall). |
 
 `[device]` is a simulator name (`"iPhone 18 Pro"`) or UDID. Without it, the booted iPhone simulator is
 used.
@@ -141,6 +142,24 @@ codesign -d --entitlements - path/to/YourApp.app | grep carplay
 | Window doesn't open / SimulatorKit errors | Check `xcode-select -p` points at Xcode 27, then rerun `./install.sh` |
 | Your app isn't on the CarPlay home screen | Check the scene and entitlement above; make sure the app is installed on the simulator named in the window title; run `simcarplay on` again |
 | `simcarplay: command not found` | Run it as `./simcarplay` from this folder, or add `~/.local/bin` to your PATH (see install output) |
+
+## Uninstall
+
+```bash
+simcarplay uninstall
+```
+
+It lists what it will remove and asks before doing anything:
+
+- stops CarPlay and closes CarPlay windows on booted simulators, and removes the injected fix from them;
+- deletes the car-display file from every simulator that has one;
+- deletes the `(CarPlay HD)` device types made by `simcarplay hd`, **and the simulators created from
+  them (including their installed apps and data)**;
+- removes the `simcarplay` command link and the `build/` folder.
+
+It never changes Xcode's own files and doesn't delete the simcarplay folder; delete that yourself to
+remove simcarplay completely. Use `--dry-run` to only see the list, or `--yes` to skip the question.
+Simulators that had CarPlay on lose the car display at their next restart.
 
 ## How it works
 
